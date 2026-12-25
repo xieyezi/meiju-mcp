@@ -15,9 +15,8 @@ Use your own Meiju account to let an AI agent find air conditioners by home, roo
 - Helps an agent resolve the target from home, room and device names, asking when the target is ambiguous.
 - Provides experimental power, 17–30°C half-degree setpoints, mode and fan controls. Each write checks current device membership and state, sends once, and reads back once. Uncertain writes are not retried automatically.
 - Adds shared App/agent login, opt-in encrypted persistence, restart restoration and profile relocation in the Go preview. The Swift test app defaults to read-only.
-- The Python development branch adds independent vertical and horizontal swing, ECO, sleep, turbo, auxiliary heat and display controls. Check [capabilities](docs/compatibility.md) for observed switches and the model-specific, per-command beep option. These additions are unavailable in the v0.2.1 artifacts and Go preview.
 
-Account registration/recovery, device binding, schedules, energy reporting, direct LAN control and remotely hosted login are not supported. Queries and controls require the Meiju cloud. Overseas MSmartHome accounts and other Midea appliance categories are not guaranteed to work.
+Account registration/recovery, device binding, swing, schedules, energy reporting, direct LAN control and remotely hosted login are not supported. Queries and controls require the Meiju cloud. Overseas MSmartHome accounts and other Midea appliance categories are not guaranteed to work.
 
 ## Architecture
 
