@@ -41,13 +41,6 @@ def test_recognized_status_fields_accept_finite_numeric_strings():
         "fan_speed": "auto",
         "target_temperature": 26.5,
         "indoor_temperature": 27.2,
-        "swing_vertical": None,
-        "swing_horizontal": None,
-        "eco": None,
-        "sleep": None,
-        "turbo": None,
-        "aux_heat": None,
-        "screen_display": None,
     }
 
 
@@ -173,7 +166,7 @@ def test_changes_require_at_least_one_strictly_typed_known_value(changes):
 
 
 @pytest.mark.parametrize(
-    "changes", [{"buzzer": True}, {"power": True, "wind_speed": 20}, {1: "secret"}, [], None]
+    "changes", [{"eco": True}, {"power": True, "wind_speed": 20}, {1: "secret"}, [], None]
 )
 def test_raw_controls_cannot_bypass_the_requested_field_contract(changes):
     with pytest.raises(ValueError, match="Control changes contain unsupported fields"):
@@ -242,30 +235,3 @@ def test_capability_results_are_independent_and_do_not_mutate_state():
     first["candidate_controls"]["mode"].append("invalid")
     assert "invalid" not in capabilities(state)["candidate_controls"]["mode"]
     assert state == original
-
-
-@pytest.mark.parametrize(
-    "field, read_key, write_key",
-    [
-        ("swing_vertical", "wind_swing_ud", "wind_swing_ud"),
-        ("swing_horizontal", "wind_swing_lr", "wind_swing_lr"),
-        ("eco", "eco", "eco"),
-        ("sleep", "comfort_sleep", "comfort_sleep"),
-        ("turbo", "strong_wind", "strong_wind"),
-        ("aux_heat", "ptc", "ptc"),
-        ("screen_display", "screen_display_now", "screen_display"),
-    ],
-)
-def test_switches_require_known_lua_values_and_encode_only_the_requested_axis(field, read_key, write_key):
-    for value, wire in ((False, "off"), (True, "on")):
-        state = parse_state({read_key: wire})
-        assert state[field] is value
-        assert capabilities(state)["candidate_controls"][field] == [True, False]
-        assert control_fields({field: value}) == {write_key: wire}
-    for unknown in (None, False, 1, "auto", "ON", {}):
-        state = parse_state({read_key: unknown})
-        assert state[field] is None
-        assert field not in capabilities(state)["candidate_controls"]
-    for invalid in (0, "on", [], {}):
-        with pytest.raises(ValueError):
-            validate_changes(**{field: invalid})
