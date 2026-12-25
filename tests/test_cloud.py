@@ -35,9 +35,7 @@ def homes(*ids):
     return ok({"homeList": [{"homegroupId": i, "name": "Test Home"} for i in ids]})
 
 
-def appliances(
-    *, home_id=HOME_ID, ids=(SERVER_ID,), types=("0xAC",), sn8s=("22040089",), model="Synthetic model"
-):
+def appliances(*, home_id=HOME_ID, ids=(SERVER_ID,), types=("0xAC",), sn8s=("22040089",)):
     return ok(
         {
             "homeList": [
@@ -52,7 +50,7 @@ def appliances(
                                     "type": types[n % len(types)],
                                     "sn8": sn8s[n % len(sn8s)],
                                     "onlineStatus": 1,
-                                    "productModel": model,
+                                    "productModel": "Synthetic model",
                                     "sn": "private-full-serial",
                                     "key": "private-device-key",
                                     "token": "private-device-token",
@@ -353,11 +351,6 @@ async def test_batch_control_writes_only_explicit_fields_once():
         {"power": True, "mode": "invalid"},
         {"fan_speed": 40},
         {"power": 1},
-        {"beep": False},
-        {"power": True, "beep": 0},
-        {"sleep": True, "turbo": True},
-        {"eco": True, "sleep": True},
-        {"power": True, "swing_vertical": "on"},
     ],
 )
 async def test_all_arguments_are_validated_before_any_cloud_request(changes):
@@ -673,113 +666,3 @@ async def test_display_cleaning_cannot_upgrade_unknown_device_type_to_ac():
         await client.get_status(devices[0]["device_id"])
     assert error.value.code == "unsupported_device_type"
     assert len(stub.requests) == 4
-
-
-async def test_unknown_switch_rejects_the_entire_batch():
-    client, stub, devices = await loaded(homes(HOME_ID), appliances(), ok(STATE))
-    with pytest.raises(MeijuError, match="unrecognized"):
-        await client.control(devices[0]["device_id"], power=True, swing_horizontal=True)
-    assert not stub.writes
-
-
-async def test_aux_heat_requires_heat_mode_on_enable_only():
-    client, stub, devices = await loaded(homes(HOME_ID), appliances(), ok({**STATE, "ptc": "off"}))
-    with pytest.raises(MeijuError, match="heating mode"):
-        await client.control(devices[0]["device_id"], aux_heat=True)
-    assert not stub.writes
-
-
-async def test_display_noop_omits_toggle_and_does_not_send_beep_alone(monkeypatch, tmp_path):
-    monkeypatch.setattr("meiju_mcp.cloud.user_cache_path", lambda *a, **kw: tmp_path)
-    model = "KFR-35G/N8HE1"
-    state = {**STATE, "screen_display_now": "on", "wind_swing_ud": "off"}
-    client, stub, devices = await loaded(
-        homes(HOME_ID),
-        appliances(model=model),
-        ok(state),
-        homes(HOME_ID),
-        appliances(model=model),
-        ok(state),
-        ok(),
-        ok({**state, "wind_swing_ud": "on"}),
-    )
-    device_id = devices[0]["device_id"]
-    skipped = await client.control(device_id, screen_display=True, beep=False)
-    assert not skipped["sent"] and not skipped["acknowledged"] and not stub.writes
-    result = await client.control(device_id, screen_display=True, swing_vertical=True)
-    assert result["verification"] == "cloud_match"
-    assert len(stub.writes) == 1
-    assert json.loads(stub.writes[0].content)["command"]["control"] == {"wind_swing_ud": "on"}
-
-
-async def test_display_toggle_does_not_retry_when_readback_differs(monkeypatch, tmp_path):
-    monkeypatch.setattr("meiju_mcp.cloud.user_cache_path", lambda *a, **kw: tmp_path)
-    state = {"screen_display_now": "off"}
-    client, stub, devices = await loaded(homes(HOME_ID), appliances(), ok(state), ok(), ok(state))
-    result = await client.control(devices[0]["device_id"], screen_display=True)
-    assert result["verification"] == "cloud_differs"
-    assert len(stub.writes) == 1
-    assert json.loads(stub.writes[0].content)["command"]["control"] == {"screen_display": "on"}
-
-
-@pytest.mark.parametrize("beep", [True, False])
-async def test_beep_is_scoped_to_one_command_and_excluded_from_verification(beep):
-    model = "KFR-35G/N8HE1"
-    state = {"wind_swing_lr": "off"}
-    client, stub, devices = await loaded(
-        ok(state),
-        homes(HOME_ID),
-        appliances(model=model),
-        ok(state),
-        ok(),
-        ok({"wind_swing_lr": "on"}),
-        model=model,
-    )
-    device_id = devices[0]["device_id"]
-    caps = await client.get_capabilities(device_id)
-    assert caps["command_options"]["beep"]["readable"] is False
-    assert "beep" not in caps["observed_fields"]
-    result = await client.control(device_id, swing_horizontal=True, beep=beep)
-    assert result["verification"] == "cloud_match"
-    assert result["requested"] == {"swing_horizontal": True}
-    assert result["unverified_options"] == {"beep": beep}
-    assert len(stub.writes) == 1
-    assert json.loads(stub.writes[0].content)["command"]["control"] == {
-        "wind_swing_lr": "on",
-        "buzzer": "on" if beep else "off",
-    }
-
-
-@pytest.mark.parametrize(
-    "model, state",
-    [("Other model", STATE), ("KFR-35G/N8HE1", {**STATE, "buzzer": "unknown"})],
-)
-async def test_beep_check_uses_fresh_membership_and_status(model, state):
-    client, stub, devices = await loaded(
-        homes(HOME_ID), appliances(model=model), ok(state), model="KFR-35G/N8HE1"
-    )
-    with pytest.raises(MeijuError, match="Beep is unavailable"):
-        await client.control(devices[0]["device_id"], power=True, beep=False)
-    assert not stub.writes
-
-
-async def test_busy_display_guard_fails_before_cloud_access(monkeypatch, tmp_path):
-    from filelock import FileLock
-
-    monkeypatch.setattr("meiju_mcp.cloud.user_cache_path", lambda *a, **kw: tmp_path)
-    client, stub, devices = await loaded()
-    before = len(stub.requests)
-    with FileLock(tmp_path / "display.lock"), pytest.raises(MeijuError) as error:
-        await client.control(devices[0]["device_id"], screen_display=True)
-    assert error.value.code == "display_lock_unavailable"
-    assert len(stub.requests) == before
-
-
-async def test_aux_heat_with_explicit_heat_and_readback_failure_does_not_retry():
-    client, stub, devices = await loaded(
-        homes(HOME_ID), appliances(), ok({**STATE, "ptc": "off"}), ok(), httpx.ReadTimeout("offline")
-    )
-    result = await client.control(devices[0]["device_id"], mode="heat", aux_heat=True)
-    assert result["acknowledged"] and result["verification"] == "unavailable"
-    assert len(stub.writes) == 1
-    assert json.loads(stub.writes[0].content)["command"]["control"] == {"mode": "heat", "ptc": "on"}

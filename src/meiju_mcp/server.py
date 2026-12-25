@@ -161,6 +161,8 @@ def create_server(
             readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True
         )
     )
+    # meiju-ac-plus v1
+    # meiju-beep-option v1.1
     async def meiju_control(
         device_id: DeviceID,
         ctx: Context,
@@ -179,10 +181,13 @@ def create_server(
     ) -> dict[str, Any]:
         """Change only requested fields on an account-owned AC; at least one setting is required.
 
-        Check candidate_controls before changing swing_vertical (上下摆风), swing_horizontal (左右摆风),
-        eco, sleep, turbo, aux_heat (heating only) or screen_display. Omit unrequested switches.
-        An already matching display is skipped. Only attach beep to another requested action when
-        command_options.beep is present and explicitly requested. It cannot be read back or persisted.
+        可选布尔开关，true 开启，false 关闭，未指定的请省略。仅按明确要求操作。
+        swing_vertical 上下摆风，swing_horizontal 左右摆风，eco 节能，sleep 睡眠，
+        turbo 强劲，aux_heat 电辅热，screen_display 屏显，beep 提示音（部分机型仅本次）。
+        若能力含 command_options.beep，它只影响本次指令，可能无效，不能单独下发或声称永久静音。
+        仅在用户明确要求本次提示音且另有明确控制动作时可附带该选项；不得代选动作。未要求时省略。
+        先看 observed_fields。缺失、回读不符或未确认时请如实说明，不得自动重试。
+        电辅热仅在制热时开启，屏显为可能翻转的操作。
         Power is an explicit boolean. Mode/fan/temperature never implicitly turn power on.
         Temperature uses the candidate 17–30°C / 0.5°C client policy. Checks membership and
         fresh state before one write, then independently reads back. Never auto-retry an

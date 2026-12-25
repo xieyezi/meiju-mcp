@@ -28,27 +28,7 @@ CI 的实际状态应以对应提交的运行结果为准。详细实测过程�
 
 这些值是客户端的接受范围，**不是从硬件完整发现得到的能力表**。`meiju_get_capabilities` 返回候选 profile 与已观察字段；字段出现不保证所有候选值都可写。状态未返回、无法解析或含未知值时，保留未知，不默认成开机、某温度或某种模式。
 
-## Python 开发版的可选开关
-
-仅适用于最新 Python 源码。先查看 `meiju_get_capabilities`。下列开关只有在云端状态为 `on` 或 `off` 时才进入 `candidate_controls`。其余开关列在 `unobserved_switches` 中。写入前会重新读取状态，缺少任一请求字段就停止整组操作。请用布尔值指定目标，省略其余字段。
-
-| MCP 参数 | Lua 状态字段 | 操作 |
-| --- | --- | --- |
-| `swing_vertical` | `wind_swing_ud` | 上下摆风 |
-| `swing_horizontal` | `wind_swing_lr` | 左右摆风 |
-| `eco` | `eco` | 节能 |
-| `sleep` | `comfort_sleep` | 睡眠 |
-| `turbo` | `strong_wind` | 强劲 |
-| `aux_heat` | `ptc` | 电辅热，开启时需要当前或明确指定的制热模式 |
-| `screen_display` | `screen_display_now` | 屏显，写入字段为 `screen_display` |
-
-两轴独立控制。ECO、睡眠和强劲不能在一次请求中同时开启多项。部分机型收到屏显指令就会翻转，因此读到目标状态时省略该字段。若没有剩余操作，返回 `sent: false`，不下发指令。本机共享缓存目录的客户端使用同一个屏显锁，无法防止其他 App 同时操作或云端缓存滞后。
-
-仅当型号精确匹配 `KFR-35G/N8HE1` 且未见蜂鸣器状态字段时，`command_options.beep` 提供单次提示音选项。它随另一项明确操作发送 `buzzer`，不能单发。返回的 `requested` 和 `verification` 只覆盖可回读的设置，提示音单列于 `unverified_options`。不保证永久静音。
-
-贡献者在一台该型号空调的本地 Python 扩展上逐项确认了上述七项和单次提示音的实际效果。提示音由现场观察确认。一次同时请求开机、温度、模式、风速、摆风、屏显及提示音的组合操作收到云端回执但未开机。不能据此推断特定字段是失败原因，也不能保证其他组合或机型可用。
-
-字段参考 [midea_auto_cloud 的 T0xAC 映射](https://github.com/sususweet/midea_auto_cloud/blob/master/custom_components/midea_auto_cloud/device_mapping/T0xAC.py)（Apache-2.0）及上述实测。定时等未实现字段不应通过原始指令补发。
+摆风、定时、睡眠、节能等未实现字段不应通过原始指令补发。当前不暴露 raw command 工具。
 
 ## 一次控制的证据链
 
@@ -73,7 +53,5 @@ CI 的实际状态应以对应提交的运行结果为准。详细实测过程�
 The local Swift predecessor's evidence remains separate. On 2026-10-14, the Python/MCP implementation completed real login, device discovery, status reads, one power-on request, and one power-off request for a single KFR-35G/N8HE1ⅡPro on a Mac. Cloud power readbacks matched, and the user confirmed physical startup and shutdown. Explicit temperature, mode, and fan controls, other models, and long-term reliability remain unverified. A later separate local Codex chat discovered all seven native tools, implicitly selected the Skill, and completed fresh login, device listing, status and capability reads. It did not execute control or logout tools. See the dated validation record for these separate sessions and actual hosted CI evidence.
 
 Type `0xAC` uses the experimental `generic_ac_lua_v1` profile without an IIPro model lock. The temperature, mode, and fan ranges above are client policy candidates, not discovered or confirmed hardware capabilities. Capabilities expose candidate policy and observed fields; unknown state stays unknown. Unsupported device types and arbitrary raw commands are rejected.
-
-On the Python development branch, seven optional switches require recognized cloud state. A contributor reported individual hardware checks of all seven and the per-command beep option on one KFR-35G/N8HE1. Beep has no readback. One combined power-on and settings request was acknowledged without starting the unit.
 
 Each write refreshes account membership and status, sends once, and reads back once. The cloud enforces final authorization. No automatic write retry occurs, and uncertain execution must remain uncertain. Only local stdio clients and same-machine browser login are supported.

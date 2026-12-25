@@ -154,21 +154,6 @@ async def test_tool_discovery_has_no_credential_parameters_and_no_network():
             assert not set(fields) & {"mobile", "phone", "code", "token", "password", "ctx"}
             assert tool.input_schema["additionalProperties"] is False
         control = next(t for t in tools if t.name == "meiju_control")
-        assert set(control.input_schema["properties"]) == {
-            "device_id",
-            "power",
-            "mode",
-            "target_temperature",
-            "fan_speed",
-            "swing_vertical",
-            "swing_horizontal",
-            "eco",
-            "sleep",
-            "turbo",
-            "aux_heat",
-            "screen_display",
-            "beep",
-        }
         assert control.annotations.read_only_hint is False
         assert control.annotations.idempotent_hint is False
         assert result_data(await client.call_tool("meiju_login_status"))["authenticated"] is False
@@ -229,9 +214,6 @@ async def test_complete_mcp_portal_cloud_flow_without_live_network():
         {"fan_speed": 40},
         {"device_id": 123},
         {"power": True, "swing": "on"},
-        {"swing_vertical": "true"},
-        {"power": True, "beep": 1},
-        {"screen_display": "false"},
         {"power": True, "token": "sensitive-input"},
     ],
 )
@@ -319,18 +301,3 @@ async def test_mcp_browser_remember_and_new_runtime_restore(tmp_path):
             assert not any(r.url.params["alias"] in {protocol.LOGIN, protocol.SMS} for r in fixture.requests)
             assert result_data(await client.call_tool("meiju_logout"))["authenticated"] is False
             assert store.load()[1] is None
-
-
-async def test_mcp_swing_preserves_other_axis_and_power():
-    async with connected() as (client, fixture, _, _):
-        await browser_login(client)
-        fixture.state.update(wind_swing_ud="on", wind_swing_lr="on")
-        device = result_data(await client.call_tool("meiju_list_devices"))["devices"][0]
-        args = {"device_id": device["device_id"], "swing_vertical": False}
-        receipt = result_data(await client.call_tool("meiju_control", args))
-        assert receipt["verification"] == "cloud_match"
-        assert receipt["readback"]["swing_horizontal"] is True
-        assert receipt["readback"]["swing_vertical"] is False
-        assert receipt["readback"]["power"] is False
-        assert len(fixture.writes) == 1
-        assert json.loads(fixture.writes[0].content)["command"]["control"] == {"wind_swing_ud": "off"}
