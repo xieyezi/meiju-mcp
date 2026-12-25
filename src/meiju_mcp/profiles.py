@@ -16,7 +16,32 @@ _MODES = ("cool", "heat", "auto", "dry", "fan")
 _FAN_VALUES = {"silent": 20, "low": 40, "medium": 60, "high": 80, "full": 100, "auto": 102}
 _FAN_NAMES = {value: name for name, value in _FAN_VALUES.items()}
 _STATE_FIELDS = ("power", "target_temperature", "indoor_temperature", "mode", "fan_speed")
-_CHANGE_FIELDS = frozenset(("power", "target_temperature", "mode", "fan_speed"))
+# See docs/compatibility.md for the observed Lua keys and evidence limits.
+# Some displays toggle on *any* command. Only screen_display_now is a state.
+_SWITCHES = {
+    "swing_vertical": "wind_swing_ud",
+    "swing_horizontal": "wind_swing_lr",
+    "eco": "eco",
+    "sleep": "comfort_sleep",
+    "turbo": "strong_wind",
+    "aux_heat": "ptc",
+    "screen_display": "screen_display_now",
+}
+_STATE_FIELDS += tuple(_SWITCHES)
+_CHANGE_FIELDS = frozenset(("power", "target_temperature", "mode", "fan_speed", *_SWITCHES))
+
+
+def _on_off(value: object) -> bool | None:
+    if isinstance(value, str) and value in ("on", "off"):
+        return value == "on"
+    return None
+
+
+def allows_beep_option(model: object, payload: dict[str, Any]) -> bool:
+    """Only offer the experimental command bit on the reported model with no buzzer state."""
+    return model == "KFR-35G/N8HE1" and not any(
+        key in payload for key in ("buzzer", "buzzer_all", "buzzer_off_status", "buzzer_control", "beep")
+    )
 
 
 def is_ac(device_type: object) -> bool:
@@ -41,7 +66,6 @@ def parse_state(payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("Status payload must be an object.")
 
-    power = payload.get("power")
     mode = payload.get("mode")
     wind_speed = _number(payload.get("wind_speed"), allow_string=True)
     whole = _number(payload.get("temperature"), allow_string=True)
@@ -51,7 +75,8 @@ def parse_state(payload: dict[str, Any]) -> dict[str, Any]:
         target = None
 
     return {
-        "power": (power == "on") if isinstance(power, str) and power in ("on", "off") else None,
+        "power": _on_off(payload.get("power")),
+        **{name: _on_off(payload.get(key)) for name, key in _SWITCHES.items()},
         "target_temperature": target,
         "indoor_temperature": _number(payload.get("indoor_temperature"), allow_string=True),
         "mode": mode if isinstance(mode, str) and mode in _MODES else None,
@@ -65,6 +90,7 @@ def validate_changes(
     target_temperature: object = None,
     mode: object = None,
     fan_speed: object = None,
+    **switches: object,
 ) -> dict[str, Any]:
     """Normalize explicit changes under client policy, without echoing invalid input."""
     changes: dict[str, Any] = {}
@@ -85,6 +111,13 @@ def validate_changes(
         if not isinstance(fan_speed, str) or fan_speed not in _FAN_VALUES:
             raise ValueError("Fan speed must be silent, low, medium, high, full, or auto.")
         changes["fan_speed"] = fan_speed
+    for name, value in switches.items():
+        if name not in _SWITCHES or (value is not None and type(value) is not bool):
+            raise ValueError("Switches require a known name and a boolean.")
+        if value is not None:
+            changes[name] = value
+    if sum(changes.get(k) is True for k in ("eco", "sleep", "turbo")) > 1:
+        raise ValueError("Only one of eco, sleep and turbo may be enabled at once.")
     if not changes:
         raise ValueError("At least one control change is required.")
     return changes
@@ -106,6 +139,10 @@ def control_fields(changes: dict[str, Any]) -> dict[str, Any]:
         fields["mode"] = normalized["mode"]
     if "fan_speed" in normalized:
         fields["wind_speed"] = _FAN_VALUES[normalized["fan_speed"]]
+    for name, key in _SWITCHES.items():
+        if name in normalized:
+            wire_key = "screen_display" if name == "screen_display" else key
+            fields[wire_key] = "on" if normalized[name] else "off"
     return fields
 
 
@@ -114,6 +151,7 @@ def capabilities(state: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(state, dict):
         raise ValueError("State must be an object.")
     recognized = {
+        **{name: type(state.get(name)) is bool for name in _SWITCHES},
         "power": type(state.get("power")) is bool,
         "target_temperature": _number(state.get("target_temperature")) is not None,
         "indoor_temperature": _number(state.get("indoor_temperature")) is not None,
@@ -126,7 +164,9 @@ def capabilities(state: dict[str, Any]) -> dict[str, Any]:
         "experimental": True,
         "range_source": "client_policy",
         "observed_fields": [field for field in _STATE_FIELDS if recognized[field]],
+        "unobserved_switches": [name for name in _SWITCHES if not recognized[name]],
         "candidate_controls": {
+            **{name: [True, False] for name in _SWITCHES if recognized[name]},
             "power": [True, False],
             "target_temperature": {"min": 17.0, "max": 30.0, "step": 0.5, "unit": "celsius"},
             "mode": list(_MODES),

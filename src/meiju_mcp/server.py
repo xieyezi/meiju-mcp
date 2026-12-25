@@ -168,9 +168,21 @@ def create_server(
         target_temperature: Temperature | None = None,
         mode: Mode | None = None,
         fan_speed: FanSpeed | None = None,
+        swing_vertical: StrictBool | None = None,
+        swing_horizontal: StrictBool | None = None,
+        eco: StrictBool | None = None,
+        sleep: StrictBool | None = None,
+        turbo: StrictBool | None = None,
+        aux_heat: StrictBool | None = None,
+        screen_display: StrictBool | None = None,
+        beep: StrictBool | None = None,
     ) -> dict[str, Any]:
         """Change only requested fields on an account-owned AC; at least one setting is required.
 
+        Check candidate_controls before changing swing_vertical (上下摆风), swing_horizontal (左右摆风),
+        eco, sleep, turbo, aux_heat (heating only) or screen_display. Omit unrequested switches.
+        An already matching display is skipped. Only attach beep to another requested action when
+        command_options.beep is present and explicitly requested. It cannot be read back or persisted.
         Power is an explicit boolean. Mode/fan/temperature never implicitly turn power on.
         Temperature uses the candidate 17–30°C / 0.5°C client policy. Checks membership and
         fresh state before one write, then independently reads back. Never auto-retry an
@@ -183,6 +195,14 @@ def create_server(
                 target_temperature=target_temperature,
                 mode=mode,
                 fan_speed=fan_speed,
+                swing_vertical=swing_vertical,
+                swing_horizontal=swing_horizontal,
+                eco=eco,
+                sleep=sleep,
+                turbo=turbo,
+                aux_heat=aux_heat,
+                screen_display=screen_display,
+                beep=beep,
             )
         )
 

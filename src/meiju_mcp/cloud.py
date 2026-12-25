@@ -12,11 +12,14 @@ import binascii
 import json
 import re
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
 import httpx
+from filelock import FileLock, Timeout
+from platformdirs import user_cache_path
 
 from . import profiles, protocol
 from .persistence import Session, SessionStore, StorageError
@@ -87,9 +90,30 @@ class _Device:
     server_id: str
     is_air_conditioner: bool
     public: dict[str, Any]
+    product_model: str | None = None
 
     def __repr__(self) -> str:
         return "_Device(<private identifiers>)"
+
+
+@asynccontextmanager
+async def _display_guard(requested: bool):
+    """Keep two local stdio clients from racing a read-before-toggle operation."""
+    if not requested:
+        yield
+        return
+    try:
+        path = user_cache_path("meiju-mcp", ensure_exists=True) / "display.lock"
+        guard = FileLock(path, timeout=0, mode=0o600)
+        guard.acquire()
+    except (OSError, Timeout):
+        raise MeijuError(
+            "display_lock_unavailable", "Could not reserve display control. No write sent."
+        ) from None
+    try:
+        yield
+    finally:
+        guard.release()
 
 
 class MeijuClient:
@@ -590,7 +614,10 @@ class MeijuClient:
                         else None,
                         "profile": profiles.PROFILE_ID if air_conditioner else None,
                     }
-                    refreshed[opaque] = _Device(server_id, air_conditioner, public)
+                    model = appliance.get("productModel")
+                    refreshed[opaque] = _Device(
+                        server_id, air_conditioner, public, model if isinstance(model, str) else None
+                    )
         self._devices = refreshed
         return {"devices": [dict(device.public) for device in refreshed.values()]}
 
@@ -615,6 +642,9 @@ class MeijuClient:
         return {
             "device_id": device_id,
             **profiles.parse_state(payload),
+            "beep_scope": "this_command_only"
+            if profiles.allows_beep_option(device.product_model, payload)
+            else None,
             "source": "cloud",
             "freshness": "unknown",
             "received_at": datetime.now(timezone.utc).isoformat(),
@@ -634,7 +664,12 @@ class MeijuClient:
         async with self._lock:
             self._check_generation(generation)
             state = await self._state(device_id)
-            return {"device_id": device_id, **profiles.capabilities(state)}
+            result = {"device_id": device_id, **profiles.capabilities(state)}
+            if state["beep_scope"]:
+                result["command_options"] = {
+                    "beep": {"scope": state["beep_scope"], "readable": False, "requires_other_control": True}
+                }
+            return result
 
     async def control(
         self,
@@ -644,20 +679,28 @@ class MeijuClient:
         target_temperature: float | None = None,
         mode: str | None = None,
         fan_speed: str | None = None,
+        beep: bool | None = None,
+        **switches: bool | None,
     ) -> dict[str, Any]:
         self.refresh_session()
         generation = self._generation
-        async with self._lock:
+        async with self._lock, _display_guard(switches.get("screen_display") is not None):
             self._check_generation(generation)
             try:
+                if beep is not None and type(beep) is not bool:
+                    raise ValueError("Invalid beep option.")
                 changes = profiles.validate_changes(
-                    power=power, target_temperature=target_temperature, mode=mode, fan_speed=fan_speed
+                    power=power,
+                    target_temperature=target_temperature,
+                    mode=mode,
+                    fan_speed=fan_speed,
+                    **switches,
                 )
             except ValueError:
                 raise MeijuError(
                     "invalid_control",
-                    "Supply valid candidate controls: temperature 17–30°C in 0.5°C steps, "
-                    "power boolean, a listed mode or fan speed; at least one field is required.",
+                    "Supply valid controls. Use booleans for switches. Beep requires another setting. "
+                    "Do not enable multiple presets (eco, sleep, turbo) together.",
                 ) from None
             self._device(device_id)
             await self._refresh_devices()
@@ -668,12 +711,36 @@ class MeijuClient:
                     "unobserved_field",
                     "A requested field is unrecognized in the fresh cloud state; no write sent.",
                 )
+            if changes.get("aux_heat") and (
+                changes.get("mode", state["mode"]) != "heat" or changes.get("power") is False
+            ):
+                raise MeijuError("heat_required", "Enabling auxiliary heat requires heating mode.")
+            if beep is not None and not state["beep_scope"]:
+                raise MeijuError("unsupported_option", "Beep is unavailable for this device. No write sent.")
+
+            fields = profiles.control_fields(changes)
+            if "screen_display" in changes and changes["screen_display"] == state["screen_display"]:
+                del fields["screen_display"]
+            if not fields:
+                return {
+                    "device_id": device_id,
+                    "acknowledged": False,
+                    "sent": False,
+                    "requested": changes,
+                    "verification": "cloud_match",
+                    "readback": state,
+                    "readback_error": None,
+                    "execution_verified": False,
+                    "message": "Display already matches cloud state. No command or beep option sent.",
+                }
+            if beep is not None:
+                fields["buzzer"] = "on" if beep else "off"
             context = protocol.RequestContext.now()
             envelope = await self._request(
                 protocol.CONTROL,
                 {
                     "applianceCode": device.server_id,
-                    "command": {"control": profiles.control_fields(changes)},
+                    "command": {"control": fields},
                     "reqId": context.outer_request_id,
                     "stamp": context.stamp,
                 },
@@ -717,10 +784,13 @@ class MeijuClient:
             return {
                 "device_id": device_id,
                 "acknowledged": True,
+                "sent": True,
+                "unverified_options": {"beep": beep} if beep is not None else {},
                 "requested": changes,
                 "verification": verification,
                 "readback": readback,
                 "readback_error": readback_error,
                 "execution_verified": False,
-                "message": "A cloud ACK and possibly cached readback do not verify physical device execution.",
+                "message": "A cloud ACK and possibly cached readback do not verify physical device execution."
+                + (" Verification excludes the per-command beep option." if beep is not None else ""),
             }
